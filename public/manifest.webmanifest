@@ -1,14 +1,24 @@
 {
-  "id": "/admin",
-  "name": "Utmost Bites Control Room",
+  "id": "/",
+  "name": "Utmost Bites",
   "short_name": "Utmost Bites",
-  "start_url": "/admin",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "theme_color": "#1a120c",
   "background_color": "#1a120c",
   "icons": [
-    { "src": "/icons/app-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/app-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    {
+      "src": "/icons/app-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/app-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
   ]
 }
