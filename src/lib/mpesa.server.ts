@@ -8,10 +8,13 @@ const baseUrl = () =>
     ? "https://api.safaricom.co.ke"
     : "https://sandbox.safaricom.co.ke";
 
+// Failed before any prompt was sent, so the order can safely be retried.
+const notSent = (message: string) => Object.assign(new Error(message), { name: "DarajaRejection" });
+
 async function getAccessToken(): Promise<string> {
   const key = process.env["MPESA_CONSUMER_KEY"];
   const secret = process.env["MPESA_CONSUMER_SECRET"];
-  if (!key || !secret) throw new Error("M-Pesa is not configured yet.");
+  if (!key || !secret) throw notSent("M-Pesa is not configured yet.");
   const auth = btoa(`${key}:${secret}`);
   const res = await fetch(`${baseUrl()}/oauth/v1/generate?grant_type=client_credentials`, {
     headers: { Authorization: `Basic ${auth}` },
@@ -23,7 +26,7 @@ async function getAccessToken(): Promise<string> {
   };
   if (!res.ok || !body.access_token) {
     console.error("Daraja token error", res.status, body.errorMessage || body.ResponseDescription || "Token unavailable");
-    throw new Error(
+    throw notSent(
       body.errorMessage || body.ResponseDescription || "Could not reach M-Pesa. Please try again."
     );
   }
@@ -57,7 +60,7 @@ export async function stkPush(args: {
   const txnType = process.env["MPESA_TXN_TYPE"];
   const passkey = process.env["MPESA_PASSKEY"];
   if (!storeNumber || !tillNumber || !txnType || !passkey) {
-    throw new Error("M-Pesa is not configured yet.");
+    throw notSent("M-Pesa is not configured yet.");
   }
 
   const timestamp = nairobiTimestamp();
