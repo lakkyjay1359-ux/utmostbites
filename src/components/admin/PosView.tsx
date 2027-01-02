@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Printer, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { BUSINESS, formatOrderNo, ksh } from "@/lib/site";
 import { fmtNairobi, nairobiDate, paymentLabel, stockStatus } from "@/lib/admin";
+import { initiateMpesaPayment, mpesaPaymentStatus } from "@/lib/mpesa.functions";
+import { MPESA_QUERY_INTERVAL_MS, MPESA_WAIT_MS, to254 } from "@/lib/mpesa";
 import { addLine, changeDue, clampQty, lineTotal, matchCatalog, saleTotal, type PosCatalogItem, type PosLine } from "@/lib/pos";
 
 const input = "w-full rounded-lg border border-input bg-background px-3 py-2.5 text-base";
@@ -35,6 +38,11 @@ export function PosView() {
   const [custPhone, setCustPhone] = useState("");
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
+  // The order waiting for the customer to enter their M-Pesa PIN.
+  const [waiting, setWaiting] = useState<{ code: string; phone: string; total: number; lines: PosLine[]; customer: string } | null>(null);
+  const [slow, setSlow] = useState(false);
+  const sendPrompt = useServerFn(initiateMpesaPayment);
+  const checkPrompt = useServerFn(mpesaPaymentStatus);
 
   const { data: catalog } = useQuery({
     queryKey: ["admin", "pos-catalog"],
@@ -63,7 +71,7 @@ export function PosView() {
     queryKey: ["admin", "pos-today"],
     queryFn: async () => {
       const start = new Date(`${nairobiDate(Date.now())}T00:00:00+03:00`).toISOString();
-      const { data, error } = await supabase.from("orders").select("id,order_no,total,payment,created_at,order_items(name,variant,qty)").eq("source", "pos").gte("created_at", start).order("created_at", { ascending: false });
+      const { data, error } = await supabase.from("orders").select("id,order_no,total,payment,created_at,order_items(name,variant,qty)").eq("source", "pos").eq("payment_status", "paid").gte("created_at", start).order("created_at", { ascending: false });
       if (error) throw error;
       return data as unknown as WalkinOrder[];
     },
@@ -110,8 +118,73 @@ export function PosView() {
   const removeLine = (i: number) => setLines((ls) => ls.filter((_, k) => k !== i));
   const clear = () => { setLines([]); setReceived(""); setMpesaRef(""); setCustName(""); setCustPhone(""); setCustOpen(false); setQ(""); searchRef.current?.focus(); };
 
+  const requestPayment = async () => {
+    if (!lines.length || busy || waiting) return;
+    let phone: string;
+    try { phone = "0" + to254(custPhone).slice(3); }
+    catch (e) { toast.error(e instanceof Error ? e.message : "Invalid phone number"); return; }
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.rpc("create_pos_mpesa_order" as never, {
+        _items: lines.map((l) => ({ item_type: l.item_type, item_id: l.item_id, variant: l.variant, qty: l.qty })),
+        _phone: phone,
+        _customer_name: custName || null,
+      } as never);
+      if (error) { toast.error(error.message); return; }
+      const order = data as unknown as { order_id: string; code: string; total: number };
+      const pending = { code: order.code, phone, total: order.total, lines, customer: custName.trim() || "Walk-in" };
+      const res = await sendPrompt({ data: { code: order.code, phone } });
+      if (!res.ok) {
+        toast.error(res.error);
+        // Only cancel when no prompt can be in flight; otherwise keep watching it.
+        const { data: cancelled } = await supabase.from("orders").update({ payment_status: "failed" } as never)
+          .eq("id", order.order_id).is("mpesa_checkout_request_id" as never, null).is("mpesa_prompt_started_at" as never, null).select("id");
+        if (cancelled?.length) return;
+      } else {
+        toast.success(`Prompt sent to ${phone}. Ask the customer to enter their M-Pesa PIN.`);
+      }
+      setSlow(false);
+      setWaiting(pending);
+    } catch {
+      toast.error("Connection problem. Check the Orders tab before sending another prompt.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!waiting) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const started = Date.now();
+    const poll = async () => {
+      try {
+        const res = await checkPrompt({ data: { code: waiting.code, phone: waiting.phone } });
+        if (stopped) return;
+        if (res.found && res.paymentStatus === "paid") {
+          setReceipt({ order_no: res.orderNo, total: waiting.total, payment: "mpesa", created_at: new Date().toISOString(), lines: waiting.lines, received: null, change: null, customer: waiting.customer });
+          toast.success(`Paid. Sale ${formatOrderNo(res.orderNo)} complete, ${ksh(waiting.total)}`);
+          setWaiting(null);
+          clear();
+          void qc.invalidateQueries({ queryKey: ["admin"] });
+          return;
+        }
+        if (res.found && res.paymentStatus === "failed") {
+          toast.error(res.note || "Payment not completed");
+          setWaiting(null); // items stay on screen so you can retry or take cash
+          return;
+        }
+      } catch { /* keep checking */ }
+      if (stopped) return;
+      if (Date.now() - started > MPESA_WAIT_MS) setSlow(true);
+      timer = setTimeout(() => void poll(), MPESA_QUERY_INTERVAL_MS);
+    };
+    timer = setTimeout(() => void poll(), MPESA_QUERY_INTERVAL_MS);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [waiting, checkPrompt, qc]);
+
   const complete = async () => {
-    if (!lines.length || busy) return;
+    if (!lines.length || busy || waiting) return;
     setBusy(true);
     const { data, error } = await supabase.rpc("create_pos_sale", {
       _items: lines.map((l) => ({ item_type: l.item_type, item_id: l.item_id, variant: l.variant, qty: l.qty })),
@@ -209,9 +282,22 @@ export function PosView() {
             <input className={`${input} w-40`} inputMode="numeric" placeholder="Amount received" aria-label="Amount received" value={received} onChange={(e) => setReceived(e.target.value)} />
           )}
           {payment === "mpesa" && (
+            <input className={`${input} w-52`} inputMode="tel" placeholder="Customer phone 07…" aria-label="Phone for M-Pesa prompt" value={custPhone} onChange={(e) => setCustPhone(e.target.value)} />
+          )}
+          {payment === "mpesa" && (
+            <button type="button" className={btn} disabled={!lines.length || !custPhone.trim() || busy || !!waiting} onClick={() => void requestPayment()}>{busy ? "Sending…" : "Send M-Pesa prompt"}</button>
+          )}
+          {payment === "mpesa" && (
             <input className={`${input} w-56`} placeholder="M-Pesa reference (optional)" aria-label="M-Pesa reference" value={mpesaRef} onChange={(e) => setMpesaRef(e.target.value)} />
           )}
         </div>
+        {waiting && (
+          <div role="status" className="rounded-lg border border-primary p-3 text-sm">
+            <p className="font-semibold">Waiting for {waiting.phone} to pay {ksh(waiting.total)}…</p>
+            <p className="text-muted-foreground">{slow ? "No confirmation yet. Ask whether money was deducted before charging again. You can leave this pending and check it later under Orders." : "Hand over the goods only after it shows Paid."}</p>
+            {slow && <button type="button" className={`${btnGhost} mt-2`} onClick={() => { setWaiting(null); clear(); void qc.invalidateQueries({ queryKey: ["admin"] }); }}>Leave pending, start next sale</button>}
+          </div>
+        )}
         {payment === "cash" && change != null && <p className="text-lg font-bold text-fresh">Change due: {ksh(change)}</p>}
 
         {/* customer */}
@@ -228,8 +314,8 @@ export function PosView() {
         {/* total + actions — sticky on mobile */}
         <div className="sticky bottom-0 -mx-4 flex flex-wrap items-center gap-3 border-t border-border bg-background px-4 py-3">
           <p className="text-2xl font-bold text-gold">Total: {ksh(total)}</p>
-          <button type="button" className={btn} disabled={!lines.length || busy} onClick={() => void complete()}>{busy ? "Saving…" : "Complete sale"}</button>
-          <button type="button" className={btnGhost} onClick={clear} disabled={!lines.length && !received && !mpesaRef}>Clear</button>
+          <button type="button" className={btn} disabled={!lines.length || busy || !!waiting} onClick={() => void complete()}>{busy ? "Saving…" : payment === "mpesa" ? "Already paid, complete sale" : "Complete sale"}</button>
+          <button type="button" className={btnGhost} onClick={clear} disabled={!!waiting || (!lines.length && !received && !mpesaRef)}>Clear</button>
           {receipt && <button type="button" className={`${btnGhost} flex items-center gap-1`} onClick={() => window.print()}><Printer className="h-4 w-4" /> Print receipt {formatOrderNo(receipt.order_no)}</button>}
         </div>
       </div>
