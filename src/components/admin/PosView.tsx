@@ -282,7 +282,7 @@ export function PosView() {
             <input className={`${input} w-40`} inputMode="numeric" placeholder="Amount received" aria-label="Amount received" value={received} onChange={(e) => setReceived(e.target.value)} />
           )}
           {payment === "mpesa" && (
-            <input className={`${input} w-52`} inputMode="tel" placeholder="Customer phone 07…" aria-label="Phone for M-Pesa prompt" value={custPhone} onChange={(e) => setCustPhone(e.target.value)} />
+            <input className={`${input} w-52`} inputMode="tel" placeholder="Phone for prompt 07…" aria-label="Phone for M-Pesa prompt" value={custPhone} onChange={(e) => setCustPhone(e.target.value)} />
           )}
           {payment === "mpesa" && (
             <button type="button" className={btn} disabled={!lines.length || !custPhone.trim() || busy || !!waiting} onClick={() => void requestPayment()}>{busy ? "Sending…" : "Send M-Pesa prompt"}</button>
@@ -314,7 +314,7 @@ export function PosView() {
         {/* total + actions — sticky on mobile */}
         <div className="sticky bottom-0 -mx-4 flex flex-wrap items-center gap-3 border-t border-border bg-background px-4 py-3">
           <p className="text-2xl font-bold text-gold">Total: {ksh(total)}</p>
-          <button type="button" className={btn} disabled={!lines.length || busy || !!waiting} onClick={() => void complete()}>{busy ? "Saving…" : payment === "mpesa" ? "Already paid, complete sale" : "Complete sale"}</button>
+          <button type="button" className={btn} disabled={!lines.length || busy || !!waiting} onClick={() => void complete()}>{busy && !waiting ? "Saving…" : "Complete sale"}</button>
           <button type="button" className={btnGhost} onClick={clear} disabled={!!waiting || (!lines.length && !received && !mpesaRef)}>Clear</button>
           {receipt && <button type="button" className={`${btnGhost} flex items-center gap-1`} onClick={() => window.print()}><Printer className="h-4 w-4" /> Print receipt {formatOrderNo(receipt.order_no)}</button>}
         </div>
